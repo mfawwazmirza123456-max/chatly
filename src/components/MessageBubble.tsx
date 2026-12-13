@@ -12,6 +12,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import type { ChatMessage } from '../types/chatly';
+import { isSafeImageUrl } from '../services/chatlyService';
 import { Avatar } from './Avatar';
 
 interface MessageBubbleProps {
@@ -29,7 +30,7 @@ interface MessageBubbleProps {
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '🔥', '🎉'];
 
 function formatTime(msg: ChatMessage): string {
-  const date = msg.createdAt?.toDate ? msg.createdAt.toDate() : new Date();
+  const date = new Date(msg.createdAt || Date.now());
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
@@ -176,7 +177,7 @@ export function MessageBubble({
               {/* Image message */}
               {message.type === 'image' && message.imageUrl && (
                 <div className="mb-1.5">
-                  {!imgFailed ? (
+                  {!imgFailed && isSafeImageUrl(message.imageUrl) ? (
                     <button
                       type="button"
                       onClick={() => onPreviewImage(message.imageUrl)}
@@ -192,7 +193,7 @@ export function MessageBubble({
                     </button>
                   ) : (
                     <div className="px-3 py-2 rounded-lg bg-black/5 dark:bg-white/5 text-xs text-[#667781] dark:text-[#8696A0]">
-                      Image unavailable: {message.imageUrl}
+                      Image unavailable
                     </div>
                   )}
                 </div>

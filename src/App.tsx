@@ -1,14 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import {
-  collection,
-  doc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-} from 'firebase/firestore';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -38,20 +28,27 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import {
   createCallRecord,
   deleteMessageForEveryone,
   deleteSavedContact,
   deleteUserStatus,
   ensureDirectChat,
-  ensureUserProfile,
+  fetchChatDetail,
+  fetchChats,
   fetchContactsStatuses,
+  fetchSavedContacts,
+  getCurrentSession,
+  isSafeImageUrl,
   isValidContactCodeFormat,
+  loginChatlyAccount,
+  logoutChatlyAccount,
   lookupContactByCode,
   normalizeContactCode,
   postUserStatus,
+  registerChatlyAccount,
   sendChatMessage,
+  subscribeToChatlyEvents,
   toggleMessageReaction,
   toggleMessageStar,
   updateCallRecord,
@@ -92,9 +89,9 @@ const COMPOSER_EMOJIS = [
   '🙏', '✨', '👀', '😅', '🤝', '📌', '🎯', '👋',
 ];
 
-function formatListTime(ts?: { toDate?: () => Date }): string {
-  if (!ts?.toDate) return '';
-  const date = ts.toDate();
+function formatListTime(ts?: number): string {
+  if (!ts) return '';
+  const date = new Date(ts);
   const now = new Date();
   const isSameDay =
     date.getDate() === now.getDate() &&
@@ -106,8 +103,8 @@ function formatListTime(ts?: { toDate?: () => Date }): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-function getDateLabel(ts?: { toDate?: () => Date }): string {
-  const date = ts?.toDate ? ts.toDate() : new Date();
+function getDateLabel(ts?: number): string {
+  const date = ts ? new Date(ts) : new Date();
   const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const msgStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
@@ -136,7 +133,6 @@ export default function App() {
 
   // Auth & profile state
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [myProfile, setMyProfile] = useState<UserProfile | null>(null);
 
@@ -171,6 +167,7 @@ export default function App() {
   const [imagePromptOpen, setImagePromptOpen] = useState(false);
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [imageCaptionInput, setImageCaptionInput] = useState('');
+  const [imageUrlError, setImageUrlError] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   // Composer state
@@ -194,110 +191,131 @@ export default function App() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const lastTypingWriteRef = useRef<number>(0);
   const typingTimeoutRef = useRef<number | null>(null);
+  const activeChatIdRef = useRef<string | null>(null);
+  activeChatIdRef.current = activeChatId;
 
-  // 1. Auth readiness gate
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      if (user) {
-        try {
-          const profile = await ensureUserProfile(user);
-          setMyProfile(profile);
-          setProfileNameDraft(profile.displayName);
-          setProfileAboutDraft(profile.about);
-        } catch (err) {
-          setAuthError(err instanceof Error ? err.message : 'Unable to initialize user profile.');
-        }
-      } else {
-        setMyProfile(null);
-        setContacts([]);
-        setChats([]);
-        setChatMetas({});
-        setActiveChatId(null);
-      }
-      setAuthReady(true);
-    });
-    return unsub;
+  const uid = myProfile?.uid;
+
+  const refreshWorkspace = useCallback(async () => {
+    if (!myProfile?.uid) return;
+    const [contactList, chatData, statusList] = await Promise.all([
+      fetchSavedContacts(),
+      fetchChats(),
+      fetchContactsStatuses(),
+    ]);
+    setContacts(contactList);
+    setChats(chatData.chats);
+    setChatMetas(chatData.chatMetas);
+    setStatuses(statusList);
+  }, [myProfile?.uid]);
+
+  const refreshActiveChat = useCallback(async (chatId: string) => {
+    const detail = await fetchChatDetail(chatId);
+    setMessages(detail.messages);
+    setChatMembers(detail.members);
+    setTypingList(detail.typing);
+    setActiveCall(detail.activeCall);
   }, []);
 
-  const uid = firebaseUser?.uid;
-
-  // 2. Subscribe to user's own profile, saved contacts, chat metas, and chat rooms
+  // 1. Restore Chatly account session on boot
   useEffect(() => {
-    if (!authReady || !uid) return;
-
-    const unsubProfile = onSnapshot(
-      doc(db, 'users', uid),
-      (snap) => {
-        if (snap.exists()) {
-          setMyProfile(snap.data() as UserProfile);
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
-      }
-    );
-
-    const unsubContacts = onSnapshot(
-      query(collection(db, 'users', uid, 'contacts'), orderBy('nickname', 'asc'), limit(100)),
-      (snap) => {
-        setContacts(snap.docs.map((d) => d.data() as SavedContact));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, `users/${uid}/contacts`);
-      }
-    );
-
-    const unsubMetas = onSnapshot(
-      query(collection(db, 'users', uid, 'chatMeta'), limit(100)),
-      (snap) => {
-        const next: Record<string, ChatMeta> = {};
-        snap.forEach((d) => {
-          const meta = d.data() as ChatMeta;
-          next[meta.chatId] = meta;
-        });
-        setChatMetas(next);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, `users/${uid}/chatMeta`);
-      }
-    );
-
-    const unsubChats = onSnapshot(
-      query(
-        collection(db, 'chats'),
-        where('participantIds', 'array-contains', uid),
-        limit(50)
-      ),
-      (snap) => {
-        setChats(snap.docs.map((d) => d.data() as ChatRoom));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'chats');
-      }
-    );
-
-    return () => {
-      unsubProfile();
-      unsubContacts();
-      unsubMetas();
-      unsubChats();
-    };
-  }, [authReady, uid]);
-
-  // 3. Load statuses when contacts change or Status tab opened
-  useEffect(() => {
-    if (!authReady || !uid) return;
     let cancelled = false;
-    fetchContactsStatuses(uid, contacts).then((list) => {
+    getCurrentSession()
+      .then((user) => {
+        if (cancelled) return;
+        setMyProfile(user);
+        if (user) {
+          setProfileNameDraft(user.displayName);
+          setProfileAboutDraft(user.about);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMyProfile(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAuthReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 2. Load workspace data & subscribe to real-time SSE stream
+  useEffect(() => {
+    if (!authReady || !uid) return;
+
+    void refreshWorkspace();
+
+    const unsubscribe = subscribeToChatlyEvents((event, payload) => {
+      const currentChatId = activeChatIdRef.current;
+
+      if (event === 'chat:updated') {
+        void fetchChats().then((data) => {
+          setChats(data.chats);
+          setChatMetas(data.chatMetas);
+        });
+        void fetchSavedContacts().then(setContacts);
+        if (currentChatId && payload.chatId === currentChatId) {
+          void refreshActiveChat(currentChatId);
+        }
+      } else if (event === 'message:created') {
+        const msg = payload.message as ChatMessage | undefined;
+        if (currentChatId && payload.chatId === currentChatId && msg) {
+          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+          void upsertChatMeta(uid, currentChatId, { markRead: true });
+          setChatMetas((prev) => ({
+            ...prev,
+            [currentChatId]: {
+              chatId: currentChatId,
+              isPinned: prev[currentChatId]?.isPinned ?? false,
+              isMuted: prev[currentChatId]?.isMuted ?? false,
+              isArchived: prev[currentChatId]?.isArchived ?? false,
+              lastReadAt: Date.now(),
+              updatedAt: Date.now(),
+            },
+          }));
+        }
+        void fetchChats().then((data) => {
+          setChats(data.chats);
+          setChatMetas(data.chatMetas);
+        });
+      } else if (event === 'message:updated') {
+        const msg = payload.message as ChatMessage | undefined;
+        if (currentChatId && payload.chatId === currentChatId && msg) {
+          setMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
+        }
+      } else if (event === 'typing:updated') {
+        if (currentChatId && payload.chatId === currentChatId && Array.isArray(payload.typing)) {
+          setTypingList(payload.typing as TypingStatus[]);
+        }
+      } else if (event === 'call:updated') {
+        if (currentChatId && payload.chatId === currentChatId) {
+          const call = payload.call as CallLog | undefined;
+          setActiveCall(
+            call && (call.status === 'ringing' || call.status === 'connected') ? call : null
+          );
+        }
+      } else if (event === 'status:updated') {
+        void fetchContactsStatuses().then(setStatuses);
+      }
+    });
+
+    return unsubscribe;
+  }, [authReady, uid, refreshWorkspace, refreshActiveChat]);
+
+  // 3. Refresh statuses when Status tab opened
+  useEffect(() => {
+    if (!authReady || !uid || navTab !== 'status') return;
+    let cancelled = false;
+    fetchContactsStatuses().then((list) => {
       if (!cancelled) setStatuses(list);
     });
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, contacts, navTab]);
+  }, [authReady, uid, navTab]);
 
-  // 4. Active chat live listeners (messages, members, typing, calls)
+  // 4. Load active chat messages, members, typing, and active call
   useEffect(() => {
     if (!authReady || !uid || !activeChatId) {
       setMessages([]);
@@ -307,66 +325,37 @@ export default function App() {
       return;
     }
 
-    const unsubMessages = onSnapshot(
-      query(
-        collection(db, 'chats', activeChatId, 'messages'),
-        orderBy('createdAt', 'asc'),
-        limit(120)
-      ),
-      (snap) => {
-        setMessages(snap.docs.map((d) => d.data() as ChatMessage));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, `chats/${activeChatId}/messages`);
-      }
-    );
+    let cancelled = false;
+    fetchChatDetail(activeChatId)
+      .then((detail) => {
+        if (cancelled) return;
+        setMessages(detail.messages);
+        setChatMembers(detail.members);
+        setTypingList(detail.typing);
+        setActiveCall(detail.activeCall);
+      })
+      .catch(() => {});
 
-    const unsubMembers = onSnapshot(
-      query(collection(db, 'chats', activeChatId, 'members'), limit(25)),
-      (snap) => {
-        setChatMembers(snap.docs.map((d) => d.data() as ChatMember));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, `chats/${activeChatId}/members`);
-      }
-    );
-
-    const unsubTyping = onSnapshot(
-      query(collection(db, 'chats', activeChatId, 'typing'), limit(20)),
-      (snap) => {
-        setTypingList(snap.docs.map((d) => d.data() as TypingStatus));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, `chats/${activeChatId}/typing`);
-      }
-    );
-
-    const unsubCalls = onSnapshot(
-      query(
-        collection(db, 'chats', activeChatId, 'calls'),
-        orderBy('createdAt', 'desc'),
-        limit(1)
-      ),
-      (snap) => {
-        if (snap.empty) {
-          setActiveCall(null);
-        } else {
-          const latest = snap.docs[0].data() as CallLog;
-          setActiveCall(latest.status === 'ringing' || latest.status === 'connected' ? latest : null);
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, `chats/${activeChatId}/calls`);
-      }
-    );
-
-    upsertChatMeta(uid, activeChatId, { markRead: true }).catch(() => {});
+    upsertChatMeta(uid, activeChatId, { markRead: true })
+      .then(() => {
+        if (cancelled) return;
+        const now = Date.now();
+        setChatMetas((prev) => ({
+          ...prev,
+          [activeChatId]: {
+            chatId: activeChatId,
+            isPinned: prev[activeChatId]?.isPinned ?? false,
+            isMuted: prev[activeChatId]?.isMuted ?? false,
+            isArchived: prev[activeChatId]?.isArchived ?? false,
+            lastReadAt: now,
+            updatedAt: now,
+          },
+        }));
+      })
+      .catch(() => {});
 
     return () => {
-      unsubMessages();
-      unsubMembers();
-      unsubTyping();
-      unsubCalls();
+      cancelled = true;
     };
   }, [authReady, uid, activeChatId]);
 
@@ -459,8 +448,8 @@ export default function App() {
     if (chat.lastMessageSenderId === uid) return false;
     const meta = chatMetas[chat.id];
     if (!meta?.lastReadAt) return true;
-    const msgMs = chat.lastMessageAt?.toMillis?.() ?? 0;
-    const readMs = meta.lastReadAt?.toMillis?.() ?? 0;
+    const msgMs = chat.lastMessageAt || 0;
+    const readMs = meta.lastReadAt || 0;
     return msgMs > readMs;
   };
 
@@ -470,7 +459,7 @@ export default function App() {
       const pinA = chatMetas[a.id]?.isPinned ? 1 : 0;
       const pinB = chatMetas[b.id]?.isPinned ? 1 : 0;
       if (pinA !== pinB) return pinB - pinA;
-      return (b.lastMessageAt?.toMillis?.() ?? 0) - (a.lastMessageAt?.toMillis?.() ?? 0);
+      return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
     });
 
     return sorted.filter((chat) => {
@@ -515,23 +504,42 @@ export default function App() {
     const now = Date.now();
     return typingList.filter((t) => {
       if (t.uid === uid || !t.isTyping) return false;
-      const updatedMs = t.updatedAt?.toMillis?.() ?? now;
+      const updatedMs = t.updatedAt || now;
       return now - updatedMs < 8000;
     });
   }, [typingList, uid]);
 
   // Handlers
-  const handleGoogleSignIn = async () => {
+  const handleLogin = async (input: { email: string; password: string }) => {
     setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
-    }
+    const profile = await loginChatlyAccount(input);
+    setMyProfile(profile);
+    setProfileNameDraft(profile.displayName);
+    setProfileAboutDraft(profile.about);
+  };
+
+  const handleRegister = async (input: {
+    displayName: string;
+    email: string;
+    password: string;
+  }) => {
+    setAuthError(null);
+    const profile = await registerChatlyAccount(input);
+    setMyProfile(profile);
+    setProfileNameDraft(profile.displayName);
+    setProfileAboutDraft(profile.about);
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    await logoutChatlyAccount();
+    setMyProfile(null);
+    setContacts([]);
+    setChats([]);
+    setChatMetas({});
+    setStatuses([]);
+    setActiveChatId(null);
+    setMessages([]);
+    setActiveCall(null);
   };
 
   const openCodeModal = (tab: 'add' | 'mine', prefill = '') => {
@@ -572,10 +580,15 @@ export default function App() {
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
     updateTypingIndicator(activeChatId, myProfile, false).catch(() => {});
 
-    await sendChatMessage(activeChatId, myProfile, {
+    const created = await sendChatMessage(activeChatId, myProfile, {
       type: 'text',
       text: textToSend,
       replyTo: currentReply,
+    });
+    setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
+    void fetchChats().then((data) => {
+      setChats(data.chats);
+      setChatMetas(data.chatMetas);
     });
   };
 
@@ -587,28 +600,44 @@ export default function App() {
     }
     const duration = Math.max(1, voiceSeconds);
     setIsRecordingVoice(false);
-    await sendChatMessage(activeChatId, myProfile, {
+    const created = await sendChatMessage(activeChatId, myProfile, {
       type: 'voice',
       text: `Voice note (${duration}s)`,
       voiceDurationSec: duration,
       replyTo,
     });
+    setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
     setReplyTo(null);
+    void fetchChats().then((data) => {
+      setChats(data.chats);
+      setChatMetas(data.chatMetas);
+    });
   };
 
   const handleSendImage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeChatId || !myProfile || !imageUrlInput.trim()) return;
-    await sendChatMessage(activeChatId, myProfile, {
+    const url = imageUrlInput.trim();
+    if (!isSafeImageUrl(url)) {
+      setImageUrlError('Enter a valid http:// or https:// image URL.');
+      return;
+    }
+    setImageUrlError(null);
+    const created = await sendChatMessage(activeChatId, myProfile, {
       type: 'image',
       text: imageCaptionInput.trim(),
-      imageUrl: imageUrlInput.trim(),
+      imageUrl: url,
       replyTo,
     });
+    setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
     setImageUrlInput('');
     setImageCaptionInput('');
     setImagePromptOpen(false);
     setReplyTo(null);
+    void fetchChats().then((data) => {
+      setChats(data.chats);
+      setChatMetas(data.chatMetas);
+    });
   };
 
   const handleInlineAddByCode = async (e: React.FormEvent) => {
@@ -645,6 +674,7 @@ export default function App() {
       photoURL: myProfile.photoURL,
       contactCode: myProfile.contactCode,
     });
+    await refreshWorkspace();
     setActiveChatId(chatId);
     setNavTab('chats');
   };
@@ -657,6 +687,7 @@ export default function App() {
       photoURL: contact.photoURL,
       contactCode: contact.contactCode,
     });
+    await refreshWorkspace();
     setActiveChatId(chatId);
     setNavTab('chats');
   };
@@ -664,22 +695,19 @@ export default function App() {
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!myProfile || !profileNameDraft.trim()) return;
-    await updateUserProfile(myProfile, {
+    const updated = await updateUserProfile(myProfile, {
       displayName: profileNameDraft.trim(),
       about: profileAboutDraft.trim(),
     });
-    setMyProfile({
-      ...myProfile,
-      displayName: profileNameDraft.trim(),
-      about: profileAboutDraft.trim(),
-    });
+    setMyProfile(updated);
     setProfileSavedMsg(true);
     setTimeout(() => setProfileSavedMsg(false), 1800);
   };
 
   const handleStartCall = async (callType: 'audio' | 'video') => {
     if (!activeChat || !myProfile || !activeChatDisplay) return;
-    await createCallRecord(activeChat.id, myProfile, activeChatDisplay.name, callType);
+    const call = await createCallRecord(activeChat.id, myProfile, activeChatDisplay.name, callType);
+    setActiveCall(call);
   };
 
   if (!authReady) {
@@ -695,8 +723,8 @@ export default function App() {
     );
   }
 
-  if (!firebaseUser || !myProfile) {
-    return <AuthScreen onSignIn={handleGoogleSignIn} authError={authError} />;
+  if (!myProfile) {
+    return <AuthScreen onLogin={handleLogin} onRegister={handleRegister} authError={authError} />;
   }
 
   const unreadTotal = chats.filter(isUnreadChat).length;
@@ -1072,7 +1100,12 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => deleteSavedContact(myProfile.uid, contact.contactUid)}
+                        onClick={async () => {
+                          await deleteSavedContact(myProfile.uid, contact.contactUid);
+                          setContacts((prev) =>
+                            prev.filter((c) => c.contactUid !== contact.contactUid)
+                          );
+                        }}
                         aria-label={`Remove ${contact.nickname}`}
                         className="p-2 rounded-lg text-[#667781] hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
                       >
@@ -1148,8 +1181,10 @@ export default function App() {
                             photoURL: contact.photoURL,
                             contactCode: contact.contactCode,
                           });
+                          await refreshWorkspace();
                           setActiveChatId(chatId);
-                          await createCallRecord(chatId, myProfile, contact.nickname, 'audio');
+                          const call = await createCallRecord(chatId, myProfile, contact.nickname, 'audio');
+                          setActiveCall(call);
                         }}
                         aria-label={`Voice call ${contact.nickname}`}
                         className="w-10 h-10 rounded-full flex items-center justify-center text-[#00A884] hover:bg-[#E7FCEB] dark:hover:bg-[#005C4B]/40 cursor-pointer"
@@ -1165,8 +1200,10 @@ export default function App() {
                             photoURL: contact.photoURL,
                             contactCode: contact.contactCode,
                           });
+                          await refreshWorkspace();
                           setActiveChatId(chatId);
-                          await createCallRecord(chatId, myProfile, contact.nickname, 'video');
+                          const call = await createCallRecord(chatId, myProfile, contact.nickname, 'video');
+                          setActiveCall(call);
                         }}
                         aria-label={`Video call ${contact.nickname}`}
                         className="w-10 h-10 rounded-full flex items-center justify-center text-[#00A884] hover:bg-[#E7FCEB] dark:hover:bg-[#005C4B]/40 cursor-pointer"
@@ -1460,9 +1497,18 @@ export default function App() {
                         isOwn={msg.senderId === uid}
                         isGroup={activeChat.type === 'group'}
                         onReply={(m) => setReplyTo(m)}
-                        onReact={(m, emoji) => toggleMessageReaction(activeChat.id, m, emoji, myProfile.uid)}
-                        onStar={(m) => toggleMessageStar(activeChat.id, m)}
-                        onDeleteForAll={(m) => deleteMessageForEveryone(activeChat.id, m)}
+                        onReact={async (m, emoji) => {
+                          await toggleMessageReaction(activeChat.id, m, emoji, myProfile.uid);
+                          await refreshActiveChat(activeChat.id);
+                        }}
+                        onStar={async (m) => {
+                          await toggleMessageStar(activeChat.id, m);
+                          await refreshActiveChat(activeChat.id);
+                        }}
+                        onDeleteForAll={async (m) => {
+                          await deleteMessageForEveryone(activeChat.id, m);
+                          await refreshActiveChat(activeChat.id);
+                        }}
                         onOpenContactCode={(code) => openCodeModal('add', code)}
                         onPreviewImage={(url) => setLightboxImage(url)}
                       />
@@ -1502,13 +1548,15 @@ export default function App() {
                   </span>
                   <button
                     type="button"
-                    onClick={() =>
-                      updateContactDetails(
-                        myProfile.uid,
-                        activeChatDisplay.savedContact!.contactUid,
-                        { isBlocked: false }
-                      )
-                    }
+                    onClick={async () => {
+                      const targetUid = activeChatDisplay.savedContact!.contactUid;
+                      await updateContactDetails(myProfile.uid, targetUid, { isBlocked: false });
+                      setContacts((prev) =>
+                        prev.map((c) =>
+                          c.contactUid === targetUid ? { ...c, isBlocked: false } : c
+                        )
+                      );
+                    }}
                     className="px-3 py-1.5 rounded-lg bg-[#00A884] text-white font-semibold cursor-pointer"
                   >
                     Unblock
@@ -1665,17 +1713,47 @@ export default function App() {
               onClose={() => setShowInfoDrawer(false)}
               onUpdateNickname={async (contactUid, nickname) => {
                 await updateContactDetails(myProfile.uid, contactUid, { nickname });
+                setContacts((prev) =>
+                  prev.map((c) => (c.contactUid === contactUid ? { ...c, nickname } : c))
+                );
               }}
               onTogglePin={async () => {
                 const curr = chatMetas[activeChat.id]?.isPinned ?? false;
                 await upsertChatMeta(myProfile.uid, activeChat.id, { isPinned: !curr });
+                setChatMetas((prev) => ({
+                  ...prev,
+                  [activeChat.id]: {
+                    chatId: activeChat.id,
+                    isPinned: !curr,
+                    isMuted: prev[activeChat.id]?.isMuted ?? false,
+                    isArchived: prev[activeChat.id]?.isArchived ?? false,
+                    lastReadAt: prev[activeChat.id]?.lastReadAt ?? Date.now(),
+                    updatedAt: Date.now(),
+                  },
+                }));
               }}
               onToggleMute={async () => {
                 const curr = chatMetas[activeChat.id]?.isMuted ?? false;
                 await upsertChatMeta(myProfile.uid, activeChat.id, { isMuted: !curr });
+                setChatMetas((prev) => ({
+                  ...prev,
+                  [activeChat.id]: {
+                    chatId: activeChat.id,
+                    isPinned: prev[activeChat.id]?.isPinned ?? false,
+                    isMuted: !curr,
+                    isArchived: prev[activeChat.id]?.isArchived ?? false,
+                    lastReadAt: prev[activeChat.id]?.lastReadAt ?? Date.now(),
+                    updatedAt: Date.now(),
+                  },
+                }));
               }}
               onToggleBlock={async (contactUid, blocked) => {
                 await updateContactDetails(myProfile.uid, contactUid, { isBlocked: blocked });
+                setContacts((prev) =>
+                  prev.map((c) =>
+                    c.contactUid === contactUid ? { ...c, isBlocked: blocked } : c
+                  )
+                );
               }}
             />
           </div>
@@ -1722,7 +1800,8 @@ export default function App() {
           initialCode={codeModalPrefill}
           myProfile={myProfile}
           onClose={() => setCodeModalOpen(false)}
-          onChatStarted={(chatId) => {
+          onChatStarted={async (chatId) => {
+            await refreshWorkspace();
             setActiveChatId(chatId);
             setNavTab('chats');
           }}
@@ -1738,7 +1817,8 @@ export default function App() {
           myProfile={myProfile}
           contacts={contacts}
           onClose={() => setGroupModalOpen(false)}
-          onGroupCreated={(chatId) => {
+          onGroupCreated={async (chatId) => {
+            await refreshWorkspace();
             setActiveChatId(chatId);
             setNavTab('chats');
           }}
@@ -1751,13 +1831,18 @@ export default function App() {
           onClose={() => setSnippetModalOpen(false)}
           onSendCode={async (language, code) => {
             if (!activeChatId) return;
-            await sendChatMessage(activeChatId, myProfile, {
+            const created = await sendChatMessage(activeChatId, myProfile, {
               type: 'code',
               text: code,
               codeLanguage: language,
               replyTo,
             });
+            setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
             setReplyTo(null);
+            void fetchChats().then((data) => {
+              setChats(data.chats);
+              setChatMetas(data.chatMetas);
+            });
           }}
         />
       )}
@@ -1770,14 +1855,19 @@ export default function App() {
           onClose={() => setShareContactModalOpen(false)}
           onShare={async (code, name) => {
             if (!activeChatId) return;
-            await sendChatMessage(activeChatId, myProfile, {
+            const created = await sendChatMessage(activeChatId, myProfile, {
               type: 'contact',
               text: `Contact Card: ${name} (${code})`,
               sharedContactCode: code,
               sharedContactName: name,
               replyTo,
             });
+            setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
             setReplyTo(null);
+            void fetchChats().then((data) => {
+              setChats(data.chats);
+              setChatMetas(data.chatMetas);
+            });
           }}
         />
       )}
@@ -1792,7 +1882,10 @@ export default function App() {
               </h3>
               <button
                 type="button"
-                onClick={() => setImagePromptOpen(false)}
+                onClick={() => {
+                  setImagePromptOpen(false);
+                  setImageUrlError(null);
+                }}
                 className="p-1.5 text-[#667781] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1803,10 +1896,16 @@ export default function App() {
                 type="url"
                 required
                 value={imageUrlInput}
-                onChange={(e) => setImageUrlInput(e.target.value)}
+                onChange={(e) => {
+                  setImageUrlInput(e.target.value);
+                  setImageUrlError(null);
+                }}
                 placeholder="https://example.com/photo.jpg"
                 className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F0F2F5] dark:bg-[#111B21] text-sm text-[#111B21] dark:text-[#E9EDEF] outline-none"
               />
+              {imageUrlError && (
+                <p className="text-xs text-red-600 dark:text-red-400">{imageUrlError}</p>
+              )}
               <input
                 type="text"
                 value={imageCaptionInput}
@@ -1818,7 +1917,10 @@ export default function App() {
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setImagePromptOpen(false)}
+                  onClick={() => {
+                    setImagePromptOpen(false);
+                    setImageUrlError(null);
+                  }}
                   className="px-4 py-2 rounded-xl text-sm text-[#667781] cursor-pointer"
                 >
                   Cancel
@@ -1836,7 +1938,7 @@ export default function App() {
       )}
 
       {/* Image Lightbox */}
-      {lightboxImage && (
+      {lightboxImage && isSafeImageUrl(lightboxImage) && (
         <div
           onClick={() => setLightboxImage(null)}
           className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-6 cursor-pointer"
@@ -1857,7 +1959,8 @@ export default function App() {
         peerPhoto={activeChatDisplay?.photo}
         peerCode={activeChatDisplay?.contactCode}
         onAnswer={async (call) => {
-          await updateCallRecord(call.chatId, call.id, 'connected', 0);
+          const updated = await updateCallRecord(call.chatId, call.id, 'connected', 0);
+          setActiveCall(updated);
         }}
         onEnd={async (call, durationSec) => {
           await updateCallRecord(
@@ -1866,6 +1969,7 @@ export default function App() {
             call.status === 'ringing' ? 'missed' : 'ended',
             durationSec
           );
+          setActiveCall(null);
         }}
       />
       <OfflineIndicator />

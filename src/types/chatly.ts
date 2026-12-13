@@ -1,5 +1,3 @@
-import type { Timestamp } from 'firebase/firestore';
-
 export const CHATLY_LIMITS = {
   ID_MAX: 128,
   NAME_MAX: 80,
@@ -27,8 +25,8 @@ export interface UserProfile {
   photoURL: string;
   about: string;
   contactCode: string;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ContactCodeEntry {
@@ -37,7 +35,7 @@ export interface ContactCodeEntry {
   displayName: string;
   photoURL: string;
   about: string;
-  updatedAt: Timestamp;
+  updatedAt: number;
 }
 
 export interface SavedContact {
@@ -50,8 +48,8 @@ export interface SavedContact {
   isPinned: boolean;
   isMuted: boolean;
   isBlocked: boolean;
-  addedAt: Timestamp;
-  updatedAt: Timestamp;
+  addedAt: number;
+  updatedAt: number;
 }
 
 export interface ChatMeta {
@@ -59,8 +57,8 @@ export interface ChatMeta {
   isPinned: boolean;
   isMuted: boolean;
   isArchived: boolean;
-  lastReadAt: Timestamp;
-  updatedAt: Timestamp;
+  lastReadAt: number;
+  updatedAt: number;
 }
 
 export interface UserStatus {
@@ -70,7 +68,7 @@ export interface UserStatus {
   authorCode: string;
   text: string;
   bgColor: string;
-  createdAt: Timestamp;
+  createdAt: number;
 }
 
 export interface ChatRoom {
@@ -83,9 +81,9 @@ export interface ChatRoom {
   lastMessageText: string;
   lastMessageType: MessageType;
   lastMessageSenderId: string;
-  lastMessageAt: Timestamp;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  lastMessageAt: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ChatMember {
@@ -94,7 +92,7 @@ export interface ChatMember {
   displayName: string;
   photoURL: string;
   contactCode: string;
-  joinedAt: Timestamp;
+  joinedAt: number;
 }
 
 export interface ChatMessage {
@@ -115,15 +113,15 @@ export interface ChatMessage {
   reactions: string[];
   isStarred: boolean;
   deletedForAll: boolean;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface TypingStatus {
   uid: string;
   displayName: string;
   isTyping: boolean;
-  updatedAt: Timestamp;
+  updatedAt: number;
 }
 
 export interface CallLog {
@@ -135,6 +133,6 @@ export interface CallLog {
   callType: 'audio' | 'video';
   status: 'ringing' | 'connected' | 'ended' | 'missed';
   durationSec: number;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: number;
+  updatedAt: number;
 }

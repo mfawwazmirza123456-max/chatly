@@ -20,7 +20,7 @@ const STATUS_COLORS = [
 ];
 
 function formatRelativeTime(status: UserStatus): string {
-  const date = status.createdAt?.toDate ? status.createdAt.toDate() : new Date();
+  const date = new Date(status.createdAt || Date.now());
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
