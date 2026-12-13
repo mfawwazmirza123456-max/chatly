@@ -188,7 +188,19 @@ function loadDb(): ChatlyDatabase {
     }
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ChatlyDatabase>;
-    return { ...createEmptyDb(), ...parsed };
+    const hydrated: ChatlyDatabase = { ...createEmptyDb(), ...parsed };
+    // Ensure codeToUid and emailToUid indices are always consistent with users
+    for (const u of Object.values(hydrated.users)) {
+      if (u?.uid && u.contactCode) {
+        const upperCode = u.contactCode.trim().toUpperCase();
+        u.contactCode = upperCode;
+        hydrated.codeToUid[upperCode] = u.uid;
+      }
+      if (u?.uid && u.email) {
+        hydrated.emailToUid[u.email.trim().toLowerCase()] = u.uid;
+      }
+    }
+    return hydrated;
   } catch (err) {
     console.error('Failed to read Chatly database, initializing fresh store:', err);
     return createEmptyDb();
@@ -272,6 +284,10 @@ function generateUniqueContactCode(): string {
 }
 
 function normalizeContactCode(raw: string): string {
+  const embedded = raw.toUpperCase().match(/CHLY[-\s_]?([A-Z0-9]{4})[-\s_]?([A-Z0-9]{2})/);
+  if (embedded) {
+    return `CHLY-${embedded[1]}-${embedded[2]}`;
+  }
   const cleaned = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (cleaned.startsWith('CHLY') && cleaned.length === 10) {
     return `CHLY-${cleaned.slice(4, 8)}-${cleaned.slice(8, 10)}`;
@@ -280,6 +296,20 @@ function normalizeContactCode(raw: string): string {
     return `CHLY-${cleaned.slice(0, 4)}-${cleaned.slice(4, 6)}`;
   }
   return raw.trim().toUpperCase();
+}
+
+function findUserByContactCode(normalizedCode: string): StoredUser | undefined {
+  const indexedUid = db.codeToUid[normalizedCode];
+  if (indexedUid && db.users[indexedUid]) {
+    return db.users[indexedUid];
+  }
+  const matched = Object.values(db.users).find(
+    (u) => u.contactCode?.trim().toUpperCase() === normalizedCode
+  );
+  if (matched) {
+    db.codeToUid[normalizedCode] = matched.uid;
+  }
+  return matched;
 }
 
 function hashPassword(password: string, salt?: string): { salt: string; hash: string } {
@@ -764,8 +794,7 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid Contact Code format.' });
       return;
     }
-    const targetUid = db.codeToUid[normalized];
-    const targetUser = targetUid ? db.users[targetUid] : undefined;
+    const targetUser = findUserByContactCode(normalized);
     if (!targetUser) {
       res.status(404).json({ error: `No Chatly user found with code ${normalized}.` });
       return;
@@ -790,8 +819,7 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid Contact Code.' });
       return;
     }
-    const targetUid = db.codeToUid[normalizedCode];
-    const targetUser = targetUid ? db.users[targetUid] : undefined;
+    const targetUser = findUserByContactCode(normalizedCode);
     if (!targetUser) {
       res.status(404).json({ error: 'Contact Code not found.' });
       return;

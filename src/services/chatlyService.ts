@@ -13,11 +13,21 @@ import {
   type UserStatus,
 } from '../types/chatly';
 
-// In-memory session token (never persisted in localStorage/sessionStorage)
+// In-memory session token and active profile (never store tokens in localStorage/sessionStorage)
 let inMemoryToken: string | null = null;
+let activeProfileRef: UserProfile | null = null;
+let profileSyncListener: ((profile: UserProfile) => void) | null = null;
+let sessionRecoveryPromise: Promise<boolean> | null = null;
 
-// Non-secret offline/fallback workspace storage key (contains no tokens or credentials)
+// Non-secret offline/fallback workspace & profile preference keys (contain no tokens or credentials)
 const LOCAL_WORKSPACE_KEY = 'chatly_local_workspace_v1';
+const PROFILE_PREFS_KEY = 'chatly_profile_prefs_v1';
+
+interface ProfilePrefs {
+  displayName: string;
+  about: string;
+  photoURL: string;
+}
 
 interface LocalWorkspaceState {
   profile: UserProfile;
@@ -36,8 +46,21 @@ class ApiTransportError extends Error {
   }
 }
 
+class ApiHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
+}
+
+export function setProfileSyncListener(listener: ((profile: UserProfile) => void) | null): void {
+  profileSyncListener = listener;
 }
 
 export function isLocalProfile(uid?: string | null): boolean {
@@ -45,6 +68,10 @@ export function isLocalProfile(uid?: string | null): boolean {
 }
 
 export function normalizeContactCode(input: string): string {
+  const embedded = input.toUpperCase().match(/CHLY[-\s_]?([A-Z0-9]{4})[-\s_]?([A-Z0-9]{2})/);
+  if (embedded) {
+    return `CHLY-${embedded[1]}-${embedded[2]}`;
+  }
   const cleaned = input.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (cleaned.startsWith('CHLY') && cleaned.length === 10) {
     return `CHLY-${cleaned.slice(4, 8)}-${cleaned.slice(8, 10)}`;
@@ -66,6 +93,43 @@ export function isSafeImageUrl(url: string): boolean {
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     return false;
+  }
+}
+
+function saveProfilePrefs(profile: { displayName: string; about: string; photoURL: string }): void {
+  try {
+    const prefs: ProfilePrefs = {
+      displayName: profile.displayName,
+      about: profile.about,
+      photoURL: profile.photoURL,
+    };
+    localStorage.setItem(PROFILE_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadProfilePrefs(): ProfilePrefs | null {
+  try {
+    const raw = localStorage.getItem(PROFILE_PREFS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ProfilePrefs>;
+    if (!parsed.displayName || typeof parsed.displayName !== 'string') return null;
+    return {
+      displayName: parsed.displayName,
+      about: typeof parsed.about === 'string' ? parsed.about : '',
+      photoURL: typeof parsed.photoURL === 'string' && isSafeImageUrl(parsed.photoURL) ? parsed.photoURL : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearProfilePrefs(): void {
+  try {
+    localStorage.removeItem(PROFILE_PREFS_KEY);
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -184,6 +248,8 @@ function createLocalWorkspace(input: {
     statuses: [],
   };
   saveLocalWorkspace(state);
+  saveProfilePrefs(profile);
+  activeProfileRef = profile;
   return state;
 }
 
@@ -207,9 +273,72 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function ensureServerSession(): Promise<boolean> {
+  if (sessionRecoveryPromise) {
+    return sessionRecoveryPromise;
+  }
+
+  sessionRecoveryPromise = (async () => {
+    const source = activeProfileRef || loadLocalWorkspace()?.profile || loadProfilePrefs();
+    if (!source?.displayName) return false;
+
+    try {
+      const headers = new Headers({
+        'X-Requested-With': 'ChatlySPA',
+        'Content-Type': 'application/json',
+      });
+      if (inMemoryToken) {
+        headers.set('Authorization', `Bearer ${inMemoryToken}`);
+      }
+      const res = await fetch('/api/auth/instant', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({
+          displayName: source.displayName,
+          about: source.about || 'Hey there! Add me on Chatly with my Contact Code.',
+          photoURL: source.photoURL || '',
+        }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        return false;
+      }
+      const data = (await res.json()) as { user?: UserProfile; token?: string };
+      if (!data.user || !data.token) {
+        return false;
+      }
+      inMemoryToken = data.token;
+      activeProfileRef = data.user;
+      clearLocalWorkspace();
+      saveProfilePrefs(data.user);
+      profileSyncListener?.(data.user);
+      return true;
+    } catch {
+      return false;
+    }
+  })().finally(() => {
+    sessionRecoveryPromise = null;
+  });
+
+  return sessionRecoveryPromise;
+}
+
+async function ensureServerSessionIfLocal(): Promise<void> {
+  if (isLocalProfile(activeProfileRef?.uid) || !inMemoryToken) {
+    await ensureServerSession();
+  }
+}
+
+async function apiRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  options: { allowAuthRecovery?: boolean } = {}
+): Promise<T> {
+  const allowAuthRecovery = options.allowAuthRecovery ?? !path.startsWith('/api/auth/');
   const maxAttempts = 3;
   let lastError: Error | null = null;
+  let didRecoverAuth = false;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const headers = new Headers(init.headers);
@@ -238,9 +367,21 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
           serverError = typeof errBody.error === 'string' ? errBody.error : '';
         }
 
+        if (res.status === 401 && allowAuthRecovery && !didRecoverAuth) {
+          didRecoverAuth = true;
+          const recovered = await ensureServerSession();
+          if (recovered) {
+            continue;
+          }
+        }
+
         if (isRetryableStatus(res.status) && attempt < maxAttempts - 1) {
           await sleep(350 * (attempt + 1));
           continue;
+        }
+
+        if (res.status === 404 && isJson) {
+          throw new ApiHttpError(404, serverError || 'Not found.');
         }
 
         if (!isJson || isBackendUnavailableStatus(res.status)) {
@@ -250,7 +391,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
           );
         }
 
-        throw new Error(serverError || 'Please check your input and try again.');
+        throw new ApiHttpError(res.status, serverError || 'Please check your input and try again.');
       }
 
       if (!isJson) {
@@ -263,7 +404,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 
       return (await res.json()) as T;
     } catch (err) {
-      if (err instanceof ApiTransportError) {
+      if (err instanceof ApiTransportError || err instanceof ApiHttpError) {
         lastError = err;
         break;
       }
@@ -292,33 +433,45 @@ export async function getCurrentSession(): Promise<UserProfile | null> {
       if (data.token) {
         inMemoryToken = data.token;
       }
+      activeProfileRef = data.user;
+      saveProfilePrefs(data.user);
       clearLocalWorkspace();
       return data.user;
     }
 
-    const local = loadLocalWorkspace();
-    if (local) {
+    const fallbackSource = loadLocalWorkspace()?.profile || loadProfilePrefs();
+    if (fallbackSource) {
       try {
         const synced = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/instant', {
           method: 'POST',
           body: JSON.stringify({
-            displayName: local.profile.displayName,
-            about: local.profile.about,
-            photoURL: local.profile.photoURL,
+            displayName: fallbackSource.displayName,
+            about: fallbackSource.about,
+            photoURL: fallbackSource.photoURL,
           }),
         });
         inMemoryToken = synced.token;
+        activeProfileRef = synced.user;
+        saveProfilePrefs(synced.user);
         clearLocalWorkspace();
         return synced.user;
       } catch {
-        return local.profile;
+        const local = loadLocalWorkspace();
+        if (local) {
+          activeProfileRef = local.profile;
+          return local.profile;
+        }
       }
     }
 
     return null;
   } catch {
     const local = loadLocalWorkspace();
-    return local ? local.profile : null;
+    if (local) {
+      activeProfileRef = local.profile;
+      return local.profile;
+    }
+    return null;
   }
 }
 
@@ -333,6 +486,8 @@ export async function createProfileAccount(input: {
       body: JSON.stringify(input),
     });
     inMemoryToken = data.token;
+    activeProfileRef = data.user;
+    saveProfilePrefs(data.user);
     clearLocalWorkspace();
     return data.user;
   } catch (err) {
@@ -354,6 +509,8 @@ export async function registerChatlyAccount(input: {
     body: JSON.stringify(input),
   });
   inMemoryToken = data.token;
+  activeProfileRef = data.user;
+  saveProfilePrefs(data.user);
   return data.user;
 }
 
@@ -366,11 +523,15 @@ export async function loginChatlyAccount(input: {
     body: JSON.stringify(input),
   });
   inMemoryToken = data.token;
+  activeProfileRef = data.user;
+  saveProfilePrefs(data.user);
   return data.user;
 }
 
 export async function logoutChatlyAccount(): Promise<void> {
   clearLocalWorkspace();
+  clearProfilePrefs();
+  activeProfileRef = null;
   await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
   inMemoryToken = null;
 }
@@ -407,6 +568,10 @@ export function subscribeToChatlyEvents(
           credentials: 'include',
           signal: controller.signal,
         });
+        if (res.status === 401) {
+          await ensureServerSession();
+          throw new Error('SSE session refreshed');
+        }
         if (!res.ok || !res.body) {
           throw new Error(`SSE status ${res.status}`);
         }
@@ -463,44 +628,57 @@ export async function updateUserProfile(
   updates: { displayName: string; about: string; photoURL?: string }
 ): Promise<UserProfile> {
   if (isLocalProfile(profile.uid)) {
-    const local = loadLocalWorkspace();
-    const nextPhoto = updates.photoURL?.trim() || '';
-    const updated: UserProfile = {
-      ...profile,
-      displayName: updates.displayName.trim() || profile.displayName,
-      about: updates.about.trim(),
-      photoURL: nextPhoto && isSafeImageUrl(nextPhoto) ? nextPhoto : '',
-      updatedAt: Date.now(),
-    };
-    if (local) {
-      local.profile = updated;
-      saveLocalWorkspace(local);
+    const recovered = await ensureServerSession();
+    if (!recovered) {
+      const local = loadLocalWorkspace();
+      const nextPhoto = updates.photoURL?.trim() || '';
+      const updated: UserProfile = {
+        ...profile,
+        displayName: updates.displayName.trim() || profile.displayName,
+        about: updates.about.trim(),
+        photoURL: nextPhoto && isSafeImageUrl(nextPhoto) ? nextPhoto : '',
+        updatedAt: Date.now(),
+      };
+      if (local) {
+        local.profile = updated;
+        saveLocalWorkspace(local);
+      }
+      saveProfilePrefs(updated);
+      activeProfileRef = updated;
+      return updated;
     }
-    return updated;
   }
 
   const data = await apiRequest<{ user: UserProfile }>('/api/profile', {
     method: 'PATCH',
     body: JSON.stringify(updates),
   });
+  activeProfileRef = data.user;
+  saveProfilePrefs(data.user);
   return data.user;
 }
 
 export async function regenerateUserContactCode(profile: UserProfile): Promise<string> {
   if (isLocalProfile(profile.uid)) {
-    const nextCode = generateLocalContactCode();
-    const local = loadLocalWorkspace();
-    if (local) {
-      local.profile.contactCode = nextCode;
-      local.profile.updatedAt = Date.now();
-      saveLocalWorkspace(local);
+    const recovered = await ensureServerSession();
+    if (!recovered) {
+      const nextCode = generateLocalContactCode();
+      const local = loadLocalWorkspace();
+      if (local) {
+        local.profile.contactCode = nextCode;
+        local.profile.updatedAt = Date.now();
+        saveLocalWorkspace(local);
+      }
+      return nextCode;
     }
-    return nextCode;
   }
 
   const data = await apiRequest<{ contactCode: string }>('/api/profile/regenerate-code', {
     method: 'POST',
   });
+  if (activeProfileRef) {
+    activeProfileRef = { ...activeProfileRef, contactCode: data.contactCode };
+  }
   return data.contactCode;
 }
 
@@ -509,13 +687,21 @@ export async function lookupContactByCode(rawCode: string): Promise<ContactCodeE
   if (!isValidContactCodeFormat(code)) {
     return null;
   }
+
+  await ensureServerSessionIfLocal();
+
   try {
     const data = await apiRequest<{ entry: ContactCodeEntry }>(
       `/api/contact-codes/${encodeURIComponent(code)}`
     );
     return data.entry;
-  } catch {
-    return null;
+  } catch (err) {
+    if (err instanceof ApiHttpError && err.status === 404) {
+      return null;
+    }
+    throw new Error(
+      'Unable to reach the Chatly server to verify this Contact Code. Please try again.'
+    );
   }
 }
 
@@ -532,6 +718,7 @@ export async function addContactAndStartChat(
   entry: ContactCodeEntry,
   customNickname?: string
 ): Promise<string> {
+  await ensureServerSessionIfLocal();
   const data = await apiRequest<{ contact: SavedContact; chatId: string }>('/api/contacts', {
     method: 'POST',
     body: JSON.stringify({
@@ -547,6 +734,7 @@ export async function updateContactDetails(
   contactUid: string,
   patch: Partial<Pick<SavedContact, 'nickname' | 'isPinned' | 'isMuted' | 'isBlocked'>>
 ): Promise<void> {
+  await ensureServerSessionIfLocal();
   await apiRequest(`/api/contacts/${encodeURIComponent(contactUid)}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
@@ -554,6 +742,7 @@ export async function updateContactDetails(
 }
 
 export async function deleteSavedContact(_myUid: string, contactUid: string): Promise<void> {
+  await ensureServerSessionIfLocal();
   await apiRequest(`/api/contacts/${encodeURIComponent(contactUid)}`, {
     method: 'DELETE',
   });
@@ -580,6 +769,7 @@ export async function ensureDirectChat(
   if (isLocalProfile(myProfile.uid) && peer.uid === myProfile.uid) {
     return `${myProfile.uid}_${myProfile.uid}`;
   }
+  await ensureServerSessionIfLocal();
   const data = await apiRequest<{ chatId: string }>('/api/chats/direct', {
     method: 'POST',
     body: JSON.stringify({ peerUid: peer.uid }),
@@ -592,6 +782,7 @@ export async function createGroupChat(
   title: string,
   members: SavedContact[]
 ): Promise<string> {
+  await ensureServerSessionIfLocal();
   const data = await apiRequest<{ chatId: string }>('/api/chats/group', {
     method: 'POST',
     body: JSON.stringify({
@@ -905,6 +1096,7 @@ export async function createCallRecord(
   calleeName: string,
   callType: 'audio' | 'video'
 ): Promise<CallLog> {
+  await ensureServerSessionIfLocal();
   const data = await apiRequest<{ call: CallLog }>(
     `/api/chats/${encodeURIComponent(chatId)}/calls`,
     {
@@ -921,6 +1113,7 @@ export async function updateCallRecord(
   status: 'connected' | 'ended' | 'missed',
   durationSec: number
 ): Promise<CallLog> {
+  await ensureServerSessionIfLocal();
   const data = await apiRequest<{ call: CallLog }>(
     `/api/chats/${encodeURIComponent(chatId)}/calls/${encodeURIComponent(callId)}`,
     {

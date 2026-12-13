@@ -45,6 +45,7 @@ import {
   normalizeContactCode,
   postUserStatus,
   sendChatMessage,
+  setProfileSyncListener,
   subscribeToChatlyEvents,
   toggleMessageReaction,
   toggleMessageStar,
@@ -247,7 +248,14 @@ export default function App() {
 
   // 1. Restore existing Chatly profile or show Name & Profile creation screen
   useEffect(() => {
+    setProfileSyncListener((syncedUser) => {
+      setMyProfile(syncedUser);
+      setProfileNameDraft(syncedUser.displayName);
+      setProfileAboutDraft(syncedUser.about);
+      setProfilePhotoDraft(syncedUser.photoURL);
+    });
     void initSession();
+    return () => setProfileSyncListener(null);
   }, [initSession]);
 
   const handleCreateProfile = async (input: {
@@ -656,13 +664,19 @@ export default function App() {
       setInlineCodeFeedback('Use format CHLY-XXXX-XX.');
       return;
     }
-    const found = await lookupContactByCode(normalized);
-    if (!found) {
-      setInlineCodeFeedback(`No user found with code ${normalized}.`);
-      return;
+    try {
+      const found = await lookupContactByCode(normalized);
+      if (!found) {
+        setInlineCodeFeedback(`No user found with code ${normalized}.`);
+        return;
+      }
+      openCodeModal('add', normalized);
+      setInlineCodeInput('');
+    } catch (err) {
+      setInlineCodeFeedback(
+        err instanceof Error ? err.message : 'Unable to verify this Contact Code right now.'
+      );
     }
-    openCodeModal('add', normalized);
-    setInlineCodeInput('');
   };
 
   const handleCopyOwnCode = async () => {
@@ -1051,7 +1065,7 @@ export default function App() {
                   value={inlineCodeInput}
                   onChange={(e) => setInlineCodeInput(e.target.value.toUpperCase())}
                   placeholder="CHLY-XXXX-XX"
-                  maxLength={14}
+                  maxLength={120}
                   className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#F0F2F5] dark:bg-[#202C33] font-mono text-xs text-[#111B21] dark:text-[#E9EDEF] outline-none border border-transparent focus:border-[#00A884]"
                 />
                 <button

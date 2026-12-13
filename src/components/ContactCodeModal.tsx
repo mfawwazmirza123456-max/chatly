@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Check, Copy, QrCode, RefreshCw, Search, UserPlus, X } from 'lucide-react';
 import {
@@ -42,14 +42,11 @@ export function ContactCodeModal({
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [confirmRegen, setConfirmRegen] = useState(false);
 
-  if (!isOpen) return null;
-
-  const handleSearch = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  const runLookup = useCallback(async (rawInput: string) => {
     setLookupError(null);
     setLookupResult(null);
 
-    const normalized = normalizeContactCode(codeInput);
+    const normalized = normalizeContactCode(rawInput);
     setCodeInput(normalized);
 
     if (!isValidContactCodeFormat(normalized)) {
@@ -66,11 +63,34 @@ export function ContactCodeModal({
         setLookupResult(found);
         setNickname(found.displayName);
       }
-    } catch {
-      setLookupError('Unable to verify Contact Code right now. Please try again.');
+    } catch (err) {
+      setLookupError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify Contact Code right now. Please try again.'
+      );
     } finally {
       setIsSearching(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setActiveTab(initialTab);
+    if (initialTab === 'add' && initialCode) {
+      const normalized = normalizeContactCode(initialCode);
+      setCodeInput(normalized);
+      if (isValidContactCodeFormat(normalized)) {
+        void runLookup(normalized);
+      }
+    }
+  }, [isOpen, initialTab, initialCode, runLookup]);
+
+  if (!isOpen) return null;
+
+  const handleSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    await runLookup(codeInput);
   };
 
   const handleAddContact = async () => {
@@ -179,7 +199,7 @@ export function ContactCodeModal({
                     value={codeInput}
                     onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
                     placeholder="CHLY-XXXX-XX"
-                    maxLength={14}
+                    maxLength={120}
                     className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#F0F2F5] dark:bg-[#111B21] border border-transparent focus:border-[#00A884] outline-none font-mono text-sm tracking-wider text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#8696A0]"
                   />
                   <button
