@@ -149,9 +149,13 @@ export function AuthScreen({ onCreateProfile, authError }: AuthScreenProps) {
                   <div className="relative">
                     <ImageIcon className="w-4 h-4 text-[#667781] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
-                      type="url"
+                      type="text"
+                      inputMode="url"
                       value={photoURL}
-                      onChange={(e) => setPhotoURL(e.target.value)}
+                      onChange={(e) => {
+                        setPhotoURL(e.target.value);
+                        setLocalError(null);
+                      }}
                       placeholder="https://example.com/avatar.jpg"
                       maxLength={500}
                       className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl bg-[#F0F2F5] dark:bg-[#111B21] text-sm text-[#111B21] dark:text-[#E9EDEF] outline-none border border-transparent focus:border-[#00A884]"

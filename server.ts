@@ -224,7 +224,14 @@ function emitToUsers(uids: string[], eventName: string, payload: unknown): void 
     const clients = sseClients.get(uid);
     if (!clients) continue;
     for (const res of clients) {
-      res.write(data);
+      try {
+        res.write(data);
+      } catch {
+        clients.delete(res);
+      }
+    }
+    if (clients.size === 0) {
+      sseClients.delete(uid);
     }
   }
 }
@@ -453,11 +460,20 @@ function extractRequestAuth(req: Request): { uid: string | null; viaCookie: bool
 
 function isSameOriginOrSpa(req: Request): boolean {
   if (req.headers['x-requested-with'] === 'ChatlySPA') return true;
+  if (req.headers['sec-fetch-site'] === 'same-origin') return true;
   const origin = req.headers.origin;
   const host = (req.headers['x-forwarded-host'] || req.headers.host) as string | undefined;
   if (typeof origin === 'string' && host) {
     try {
       return new URL(origin).host === host;
+    } catch {
+      return false;
+    }
+  }
+  const referer = req.headers.referer;
+  if (typeof referer === 'string' && host) {
+    try {
+      return new URL(referer).host === host;
     } catch {
       return false;
     }
@@ -1388,6 +1404,20 @@ async function startServer() {
 
     emitToUsers(chat.participantIds, 'call:updated', { chatId, call });
     res.json({ call });
+  });
+
+  // Ensure unmatched /api/* routes and API errors always return JSON (never HTML)
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api/') && !res.headersSent) {
+      console.error('Chatly API error:', err);
+      res.status(500).json({ error: 'Unable to process request right now.' });
+      return;
+    }
+    next(err);
   });
 
   // =========================================================================

@@ -197,24 +197,35 @@ export default function App() {
 
   const refreshWorkspace = useCallback(async () => {
     if (!myProfile?.uid) return;
-    const [contactList, chatData, statusList] = await Promise.all([
-      fetchSavedContacts(),
-      fetchChats(),
-      fetchContactsStatuses(),
-    ]);
-    setContacts(contactList);
-    setChats(chatData.chats);
-    setChatMetas(chatData.chatMetas);
-    setStatuses(statusList);
+    try {
+      const [contactList, chatData, statusList] = await Promise.all([
+        fetchSavedContacts(myProfile.uid),
+        fetchChats(myProfile.uid),
+        fetchContactsStatuses(myProfile.uid),
+      ]);
+      setContacts(contactList);
+      setChats(chatData.chats);
+      setChatMetas(chatData.chatMetas);
+      setStatuses(statusList);
+    } catch {
+      // Keep existing UI state if a background refresh fails transiently
+    }
   }, [myProfile?.uid]);
 
-  const refreshActiveChat = useCallback(async (chatId: string) => {
-    const detail = await fetchChatDetail(chatId);
-    setMessages(detail.messages);
-    setChatMembers(detail.members);
-    setTypingList(detail.typing);
-    setActiveCall(detail.activeCall);
-  }, []);
+  const refreshActiveChat = useCallback(
+    async (chatId: string) => {
+      try {
+        const detail = await fetchChatDetail(chatId, myProfile?.uid);
+        setMessages(detail.messages);
+        setChatMembers(detail.members);
+        setTypingList(detail.typing);
+        setActiveCall(detail.activeCall);
+      } catch {
+        // Keep active chat messages on transient refresh failure
+      }
+    },
+    [myProfile?.uid]
+  );
 
   const initSession = useCallback(async () => {
     setAuthReady(false);
@@ -262,11 +273,15 @@ export default function App() {
       const currentChatId = activeChatIdRef.current;
 
       if (event === 'chat:updated') {
-        void fetchChats().then((data) => {
-          setChats(data.chats);
-          setChatMetas(data.chatMetas);
-        });
-        void fetchSavedContacts().then(setContacts);
+        void fetchChats(uid)
+          .then((data) => {
+            setChats(data.chats);
+            setChatMetas(data.chatMetas);
+          })
+          .catch(() => {});
+        void fetchSavedContacts(uid)
+          .then(setContacts)
+          .catch(() => {});
         if (currentChatId && payload.chatId === currentChatId) {
           void refreshActiveChat(currentChatId);
         }
@@ -274,7 +289,7 @@ export default function App() {
         const msg = payload.message as ChatMessage | undefined;
         if (currentChatId && payload.chatId === currentChatId && msg) {
           setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-          void upsertChatMeta(uid, currentChatId, { markRead: true });
+          void upsertChatMeta(uid, currentChatId, { markRead: true }).catch(() => {});
           setChatMetas((prev) => ({
             ...prev,
             [currentChatId]: {
@@ -287,10 +302,12 @@ export default function App() {
             },
           }));
         }
-        void fetchChats().then((data) => {
-          setChats(data.chats);
-          setChatMetas(data.chatMetas);
-        });
+        void fetchChats(uid)
+          .then((data) => {
+            setChats(data.chats);
+            setChatMetas(data.chatMetas);
+          })
+          .catch(() => {});
       } else if (event === 'message:updated') {
         const msg = payload.message as ChatMessage | undefined;
         if (currentChatId && payload.chatId === currentChatId && msg) {
@@ -308,9 +325,11 @@ export default function App() {
           );
         }
       } else if (event === 'status:updated') {
-        void fetchContactsStatuses().then(setStatuses);
+        void fetchContactsStatuses(uid)
+          .then(setStatuses)
+          .catch(() => {});
       }
-    });
+    }, uid);
 
     return unsubscribe;
   }, [authReady, uid, refreshWorkspace, refreshActiveChat]);
@@ -319,9 +338,11 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !uid || navTab !== 'status') return;
     let cancelled = false;
-    fetchContactsStatuses().then((list) => {
-      if (!cancelled) setStatuses(list);
-    });
+    fetchContactsStatuses(uid)
+      .then((list) => {
+        if (!cancelled) setStatuses(list);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -338,7 +359,7 @@ export default function App() {
     }
 
     let cancelled = false;
-    fetchChatDetail(activeChatId)
+    fetchChatDetail(activeChatId, uid)
       .then((detail) => {
         if (cancelled) return;
         setMessages(detail.messages);
@@ -565,10 +586,12 @@ export default function App() {
       replyTo: currentReply,
     });
     setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
-    void fetchChats().then((data) => {
-      setChats(data.chats);
-      setChatMetas(data.chatMetas);
-    });
+    void fetchChats(myProfile.uid)
+      .then((data) => {
+        setChats(data.chats);
+        setChatMetas(data.chatMetas);
+      })
+      .catch(() => {});
   };
 
   const handleToggleVoiceRecord = async () => {
@@ -587,10 +610,12 @@ export default function App() {
     });
     setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
     setReplyTo(null);
-    void fetchChats().then((data) => {
-      setChats(data.chats);
-      setChatMetas(data.chatMetas);
-    });
+    void fetchChats(myProfile.uid)
+      .then((data) => {
+        setChats(data.chats);
+        setChatMetas(data.chatMetas);
+      })
+      .catch(() => {});
   };
 
   const handleSendImage = async (e: React.FormEvent) => {
@@ -613,10 +638,12 @@ export default function App() {
     setImageCaptionInput('');
     setImagePromptOpen(false);
     setReplyTo(null);
-    void fetchChats().then((data) => {
-      setChats(data.chats);
-      setChatMetas(data.chatMetas);
-    });
+    void fetchChats(myProfile.uid)
+      .then((data) => {
+        setChats(data.chats);
+        setChatMetas(data.chatMetas);
+      })
+      .catch(() => {});
   };
 
   const handleInlineAddByCode = async (e: React.FormEvent) => {
@@ -1251,7 +1278,8 @@ export default function App() {
                   Profile Photo URL (optional)
                 </label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={profilePhotoDraft}
                   onChange={(e) => {
                     setProfilePhotoDraft(e.target.value);
@@ -1503,11 +1531,11 @@ export default function App() {
                           await refreshActiveChat(activeChat.id);
                         }}
                         onStar={async (m) => {
-                          await toggleMessageStar(activeChat.id, m);
+                          await toggleMessageStar(activeChat.id, m, myProfile.uid);
                           await refreshActiveChat(activeChat.id);
                         }}
                         onDeleteForAll={async (m) => {
-                          await deleteMessageForEveryone(activeChat.id, m);
+                          await deleteMessageForEveryone(activeChat.id, m, myProfile.uid);
                           await refreshActiveChat(activeChat.id);
                         }}
                         onOpenContactCode={(code) => openCodeModal('add', code)}
@@ -1840,10 +1868,12 @@ export default function App() {
             });
             setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
             setReplyTo(null);
-            void fetchChats().then((data) => {
-              setChats(data.chats);
-              setChatMetas(data.chatMetas);
-            });
+            void fetchChats(myProfile.uid)
+              .then((data) => {
+                setChats(data.chats);
+                setChatMetas(data.chatMetas);
+              })
+              .catch(() => {});
           }}
         />
       )}
@@ -1865,10 +1895,12 @@ export default function App() {
             });
             setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
             setReplyTo(null);
-            void fetchChats().then((data) => {
-              setChats(data.chats);
-              setChatMetas(data.chatMetas);
-            });
+            void fetchChats(myProfile.uid)
+              .then((data) => {
+                setChats(data.chats);
+                setChatMetas(data.chatMetas);
+              })
+              .catch(() => {});
           }}
         />
       )}
