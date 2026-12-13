@@ -1290,10 +1290,15 @@ async function startServer() {
   // =========================================================================
   // Frontend Serving (Vite Dev Middleware or Built Static Assets)
   // =========================================================================
+  const server = http.createServer(app);
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1305,7 +1310,6 @@ async function startServer() {
     });
   }
 
-  const server = http.createServer(app);
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Chatly server listening on http://0.0.0.0:${PORT}`);
   });
