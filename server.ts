@@ -503,6 +503,50 @@ async function startServer() {
     res.json({ user: toSafeUserProfile(user), token: freshToken });
   });
 
+  app.post('/api/auth/instant', (req: Request, res: Response) => {
+    if (!isSameOriginOrSpa(req)) {
+      res.status(403).json({ error: 'Cross-site request blocked.' });
+      return;
+    }
+    const { uid: existingUid } = extractRequestAuth(req);
+    if (existingUid && db.users[existingUid]) {
+      const existingUser = db.users[existingUid];
+      ensureSelfChat(existingUser);
+      scheduleSave();
+      const freshToken = signSessionToken(existingUid);
+      setSessionCookie(res, freshToken);
+      res.json({ user: toSafeUserProfile(existingUser), token: freshToken });
+      return;
+    }
+
+    const uid = generateId('usr');
+    const contactCode = generateUniqueContactCode();
+    const displayName = clampStr(req.body?.displayName, LIMITS.NAME_MAX, 'Chatly User') || 'Chatly User';
+    const now = Date.now();
+
+    const newUser: StoredUser = {
+      uid,
+      displayName,
+      email: '',
+      photoURL: '',
+      about: 'Hey there! Add me on Chatly with my Contact Code.',
+      contactCode,
+      passwordSalt: '',
+      passwordHash: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.users[uid] = newUser;
+    db.codeToUid[contactCode] = uid;
+    ensureSelfChat(newUser);
+    scheduleSave();
+
+    const token = signSessionToken(uid);
+    setSessionCookie(res, token);
+    res.status(201).json({ user: toSafeUserProfile(newUser), token });
+  });
+
   app.post('/api/auth/register', (req: Request, res: Response) => {
     const displayName = clampStr(req.body?.displayName, LIMITS.NAME_MAX);
     const emailRaw = clampStr(req.body?.email, LIMITS.EMAIL_MAX).toLowerCase();
@@ -565,7 +609,11 @@ async function startServer() {
 
     const uid = db.emailToUid[emailRaw];
     const user = uid ? db.users[uid] : undefined;
-    if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+    if (
+      !user ||
+      !user.passwordHash ||
+      !verifyPassword(password, user.passwordSalt, user.passwordHash)
+    ) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }

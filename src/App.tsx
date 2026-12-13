@@ -8,7 +8,6 @@ import {
   Copy,
   Image as ImageIcon,
   Info,
-  LogOut,
   MessageSquare,
   Mic,
   Moon,
@@ -34,19 +33,16 @@ import {
   deleteSavedContact,
   deleteUserStatus,
   ensureDirectChat,
+  ensureInstantSession,
   fetchChatDetail,
   fetchChats,
   fetchContactsStatuses,
   fetchSavedContacts,
-  getCurrentSession,
   isSafeImageUrl,
   isValidContactCodeFormat,
-  loginChatlyAccount,
-  logoutChatlyAccount,
   lookupContactByCode,
   normalizeContactCode,
   postUserStatus,
-  registerChatlyAccount,
   sendChatMessage,
   subscribeToChatlyEvents,
   toggleMessageReaction,
@@ -68,7 +64,6 @@ import type {
   UserProfile,
   UserStatus,
 } from './types/chatly';
-import { AuthScreen } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
 import { CallOverlay } from './components/CallOverlay';
 import { ChatInfoDrawer } from './components/ChatInfoDrawer';
@@ -131,9 +126,8 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Auth & profile state
+  // Session & profile state
   const [authReady, setAuthReady] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
   const [myProfile, setMyProfile] = useState<UserProfile | null>(null);
 
   // Real-time synced collections
@@ -217,28 +211,24 @@ export default function App() {
     setActiveCall(detail.activeCall);
   }, []);
 
-  // 1. Restore Chatly account session on boot
-  useEffect(() => {
-    let cancelled = false;
-    getCurrentSession()
-      .then((user) => {
-        if (cancelled) return;
-        setMyProfile(user);
-        if (user) {
-          setProfileNameDraft(user.displayName);
-          setProfileAboutDraft(user.about);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setMyProfile(null);
-      })
-      .finally(() => {
-        if (!cancelled) setAuthReady(true);
-      });
-    return () => {
-      cancelled = true;
-    };
+  const initSession = useCallback(async () => {
+    setAuthReady(false);
+    try {
+      const user = await ensureInstantSession();
+      setMyProfile(user);
+      setProfileNameDraft(user.displayName);
+      setProfileAboutDraft(user.about);
+    } catch {
+      setMyProfile(null);
+    } finally {
+      setAuthReady(true);
+    }
   }, []);
+
+  // 1. Open or restore Chatly session automatically without sign-in
+  useEffect(() => {
+    void initSession();
+  }, [initSession]);
 
   // 2. Load workspace data & subscribe to real-time SSE stream
   useEffect(() => {
@@ -509,39 +499,6 @@ export default function App() {
     });
   }, [typingList, uid]);
 
-  // Handlers
-  const handleLogin = async (input: { email: string; password: string }) => {
-    setAuthError(null);
-    const profile = await loginChatlyAccount(input);
-    setMyProfile(profile);
-    setProfileNameDraft(profile.displayName);
-    setProfileAboutDraft(profile.about);
-  };
-
-  const handleRegister = async (input: {
-    displayName: string;
-    email: string;
-    password: string;
-  }) => {
-    setAuthError(null);
-    const profile = await registerChatlyAccount(input);
-    setMyProfile(profile);
-    setProfileNameDraft(profile.displayName);
-    setProfileAboutDraft(profile.about);
-  };
-
-  const handleSignOut = async () => {
-    await logoutChatlyAccount();
-    setMyProfile(null);
-    setContacts([]);
-    setChats([]);
-    setChatMetas({});
-    setStatuses([]);
-    setActiveChatId(null);
-    setMessages([]);
-    setActiveCall(null);
-  };
-
   const openCodeModal = (tab: 'add' | 'mine', prefill = '') => {
     setCodeModalTab(tab);
     setCodeModalPrefill(prefill);
@@ -724,7 +681,23 @@ export default function App() {
   }
 
   if (!myProfile) {
-    return <AuthScreen onLogin={handleLogin} onRegister={handleRegister} authError={authError} />;
+    return (
+      <div className="h-screen bg-[#F0F2F5] dark:bg-[#111B21] flex flex-col items-center justify-center gap-4 px-4 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-[#00A884] text-white flex items-center justify-center shadow-sm">
+          <MessageSquare className="w-6 h-6" />
+        </div>
+        <p className="text-sm font-medium text-[#111B21] dark:text-[#E9EDEF]">
+          Unable to open Chatly right now.
+        </p>
+        <button
+          type="button"
+          onClick={() => void initSession()}
+          className="min-h-[42px] px-5 py-2 rounded-xl bg-[#00A884] hover:bg-[#008F72] text-white text-sm font-semibold cursor-pointer"
+        >
+          Retry
+        </button>
+      </div>
+    );
   }
 
   const unreadTotal = chats.filter(isUnreadChat).length;
@@ -1225,7 +1198,11 @@ export default function App() {
               <Avatar src={myProfile.photoURL} name={myProfile.displayName} size="xl" />
               <div>
                 <p className="font-mono text-sm font-bold text-[#00A884]">{myProfile.contactCode}</p>
-                <p className="text-xs text-[#667781] dark:text-[#8696A0] mt-0.5">{myProfile.email}</p>
+                {myProfile.email && (
+                  <p className="text-xs text-[#667781] dark:text-[#8696A0] mt-0.5">
+                    {myProfile.email}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1278,15 +1255,6 @@ export default function App() {
                 <span className="text-xs text-[#00A884] font-semibold">
                   {isDark ? 'Dark Mode' : 'Light Mode'}
                 </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="w-full min-h-[42px] px-4 py-2 rounded-xl text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                Log Out
               </button>
             </div>
           </div>

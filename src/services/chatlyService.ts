@@ -76,6 +76,19 @@ export async function getCurrentSession(): Promise<UserProfile | null> {
   return data.user;
 }
 
+export async function ensureInstantSession(): Promise<UserProfile> {
+  const existing = await getCurrentSession();
+  if (existing) {
+    return existing;
+  }
+  const data = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/instant', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  inMemoryToken = data.token;
+  return data.user;
+}
+
 export async function registerChatlyAccount(input: {
   displayName: string;
   email: string;
