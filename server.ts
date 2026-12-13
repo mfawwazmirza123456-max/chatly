@@ -1293,14 +1293,36 @@ async function startServer() {
   const server = http.createServer(app);
 
   if (!IS_PROD) {
+    const hmrEnabled = process.env.DISABLE_HMR !== 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server },
+        ws: hmrEnabled ? { server } : false,
+        hmr: hmrEnabled,
+        ...(hmrEnabled ? {} : { watch: null }),
       },
       appType: 'spa',
     });
+
+    if (!hmrEnabled) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (!result) {
+            next();
+            return;
+          }
+          const patched = result.code
+            .replace('await wsTransport.connect(handlers);', 'return;')
+            .replace('ws.send(JSON.stringify(data));', 'ws?.send(JSON.stringify(data));');
+          res.type('application/javascript').send(patched);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
