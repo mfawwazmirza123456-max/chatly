@@ -319,7 +319,7 @@ service cloud.firestore {
     // 3. Chat Rooms & Subcollections (/chats/{chatId})
     // =========================================================================
     match /chats/{chatId} {
-      allow get: if isValidId(chatId) && isSignedIn() && request.auth.uid in existing().participantIds;
+      allow get: if isValidId(chatId) && isSignedIn() && (resource == null || request.auth.uid in existing().participantIds);
       allow list: if isSignedIn() && request.auth.uid in existing().participantIds;
       allow create: if isVerifiedUser()
         && isValidId(chatId)

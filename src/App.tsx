@@ -79,6 +79,7 @@ import { CodeSnippetModal } from './components/CodeSnippetModal';
 import { ContactCodeModal } from './components/ContactCodeModal';
 import { MessageBubble } from './components/MessageBubble';
 import { NewGroupModal } from './components/NewGroupModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ShareContactModal } from './components/ShareContactModal';
 import { StatusView } from './components/StatusView';
 
@@ -816,6 +817,7 @@ export default function App() {
           </h1>
 
           <div className="flex items-center gap-1 shrink-0">
+            <PWAInstallButton variant="icon" />
             <button
               type="button"
               onClick={() => openCodeModal('add')}
@@ -1225,7 +1227,11 @@ export default function App() {
               </button>
             </form>
 
-            <div className="pt-4 border-t border-black/8 dark:border-white/10 space-y-2">
+            <div className="pt-4 border-t border-black/8 dark:border-white/10 space-y-2.5">
+              <div className="flex justify-center">
+                <PWAInstallButton />
+              </div>
+
               <button
                 type="button"
                 onClick={() => setIsDark((d) => !d)}
@@ -1301,6 +1307,7 @@ export default function App() {
                   <MessageSquare className="w-4 h-4 text-[#00A884]" />
                   Saved Notes (You)
                 </button>
+                <PWAInstallButton />
               </div>
             </div>
           </div>
@@ -1861,6 +1868,7 @@ export default function App() {
           );
         }}
       />
+      <OfflineIndicator />
     </div>
   );
 }

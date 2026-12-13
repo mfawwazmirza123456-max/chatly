@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Code2, Lock, MessageSquare, QrCode, ShieldCheck } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
   onSignIn: () => Promise<void>;
@@ -83,15 +84,18 @@ export function AuthScreen({ onSignIn, authError }: AuthScreenProps) {
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleClick}
-                disabled={isSigningIn}
-                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-3 px-6 py-3 rounded-xl bg-[#00A884] hover:bg-[#008F72] disabled:opacity-60 text-white font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                {isSigningIn ? 'Signing in...' : 'Continue with Google'}
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleClick}
+                  disabled={isSigningIn}
+                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-3 px-6 py-3 rounded-xl bg-[#00A884] hover:bg-[#008F72] disabled:opacity-60 text-white font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  {isSigningIn ? 'Signing in...' : 'Continue with Google'}
+                </button>
+                <PWAInstallButton />
+              </div>
 
               <p className="mt-4 flex items-center gap-1.5 text-xs text-[#667781] dark:text-[#8696A0]">
                 <Lock className="w-3.5 h-3.5 shrink-0" />

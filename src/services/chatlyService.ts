@@ -90,6 +90,7 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `contactCodes/${profile.contactCode}`);
     }
+    await ensureSelfNotesChat(profile.uid, profile.displayName, profile.photoURL, profile.contactCode);
     return profile;
   }
 
@@ -142,8 +143,23 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
     handleFirestoreError(error, OperationType.CREATE, `contactCodes/${contactCode}`);
   }
 
-  // Bootstrap a "Message Yourself" saved-notes chat just like WhatsApp
-  const selfChatId = getDirectChatId(firebaseUser.uid, firebaseUser.uid);
+  await ensureSelfNotesChat(firebaseUser.uid, displayName, photoURL, contactCode);
+
+  try {
+    const freshSnap = await getDoc(userRef);
+    return freshSnap.data() as UserProfile;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+}
+
+async function ensureSelfNotesChat(
+  uid: string,
+  displayName: string,
+  photoURL: string,
+  contactCode: string
+): Promise<void> {
+  const selfChatId = getDirectChatId(uid, uid);
   try {
     const selfChatRef = doc(db, 'chats', selfChatId);
     const selfChatSnap = await getDoc(selfChatRef);
@@ -151,23 +167,23 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
       await setDoc(selfChatRef, {
         id: selfChatId,
         type: 'direct',
-        title: `${displayName} (You)`,
-        photoURL,
-        participantIds: [firebaseUser.uid],
-        createdBy: firebaseUser.uid,
+        title: clampStr(`${displayName} (You)`, CHATLY_LIMITS.TITLE_MAX, 'Saved Notes'),
+        photoURL: clampStr(photoURL, CHATLY_LIMITS.PHOTO_MAX, ''),
+        participantIds: [uid],
+        createdBy: uid,
         lastMessageText: `Your Chatly Contact Code is ${contactCode}. Share it to connect instantly.`,
         lastMessageType: 'system',
-        lastMessageSenderId: firebaseUser.uid,
+        lastMessageSenderId: uid,
         lastMessageAt: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
-      await setDoc(doc(db, 'chats', selfChatId, 'members', firebaseUser.uid), {
-        uid: firebaseUser.uid,
+      await setDoc(doc(db, 'chats', selfChatId, 'members', uid), {
+        uid,
         role: 'admin',
-        displayName,
-        photoURL,
+        displayName: clampStr(displayName, CHATLY_LIMITS.NAME_MAX, 'Chatly User'),
+        photoURL: clampStr(photoURL, CHATLY_LIMITS.PHOTO_MAX, ''),
         contactCode,
         joinedAt: serverTimestamp(),
       });
@@ -176,14 +192,14 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
       await setDoc(doc(db, 'chats', selfChatId, 'messages', welcomeMsgId), {
         id: welcomeMsgId,
         chatId: selfChatId,
-        senderId: firebaseUser.uid,
-        senderName: displayName,
+        senderId: uid,
+        senderName: clampStr(displayName, CHATLY_LIMITS.NAME_MAX, 'Chatly User'),
         type: 'system',
         text: `Welcome to Chatly! Your personal Contact Code is ${contactCode}. Use this thread for Saved Notes, or add friends by entering their Contact Code.`,
         codeLanguage: '',
         imageUrl: '',
         sharedContactCode: contactCode,
-        sharedContactName: displayName,
+        sharedContactName: clampStr(displayName, CHATLY_LIMITS.NAME_MAX, 'Chatly User'),
         voiceDurationSec: 0,
         replyToId: '',
         replyToText: '',
@@ -197,13 +213,6 @@ export async function ensureUserProfile(firebaseUser: User): Promise<UserProfile
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `chats/${selfChatId}`);
-  }
-
-  try {
-    const freshSnap = await getDoc(userRef);
-    return freshSnap.data() as UserProfile;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, userPath);
   }
 }
 
