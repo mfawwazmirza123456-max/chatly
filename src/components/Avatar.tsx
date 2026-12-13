@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Users } from 'lucide-react';
 
 interface AvatarProps {
@@ -41,8 +41,23 @@ function getToneIndex(name: string): number {
   return Math.abs(hash) % AVATAR_TONES.length;
 }
 
+function isSafeHttpSrc(src?: string): boolean {
+  if (!src) return false;
+  try {
+    const parsed = new URL(src);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function Avatar({ src, name, size = 'md', isGroup = false, hasStatusRing = false }: AvatarProps) {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
+
   const sizeCls = SIZE_CLASSES[size];
   const toneCls = AVATAR_TONES[getToneIndex(name || 'Chatly')];
 
@@ -50,7 +65,7 @@ export function Avatar({ src, name, size = 'md', isGroup = false, hasStatusRing 
     ? 'ring-2 ring-[#00A884] ring-offset-2 ring-offset-white dark:ring-offset-[#111B21]'
     : '';
 
-  if (src && !imgError) {
+  if (src && isSafeHttpSrc(src) && !imgError) {
     return (
       <img
         src={src}

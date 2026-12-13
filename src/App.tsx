@@ -29,15 +29,16 @@ import {
 } from 'lucide-react';
 import {
   createCallRecord,
+  createProfileAccount,
   deleteMessageForEveryone,
   deleteSavedContact,
   deleteUserStatus,
   ensureDirectChat,
-  ensureInstantSession,
   fetchChatDetail,
   fetchChats,
   fetchContactsStatuses,
   fetchSavedContacts,
+  getCurrentSession,
   isSafeImageUrl,
   isValidContactCodeFormat,
   lookupContactByCode,
@@ -64,6 +65,7 @@ import type {
   UserProfile,
   UserStatus,
 } from './types/chatly';
+import { AuthScreen } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
 import { CallOverlay } from './components/CallOverlay';
 import { ChatInfoDrawer } from './components/ChatInfoDrawer';
@@ -128,6 +130,7 @@ export default function App() {
 
   // Session & profile state
   const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [myProfile, setMyProfile] = useState<UserProfile | null>(null);
 
   // Real-time synced collections
@@ -180,6 +183,8 @@ export default function App() {
   // Profile edit state
   const [profileNameDraft, setProfileNameDraft] = useState('');
   const [profileAboutDraft, setProfileAboutDraft] = useState('');
+  const [profilePhotoDraft, setProfilePhotoDraft] = useState('');
+  const [profileErrorMsg, setProfileErrorMsg] = useState<string | null>(null);
   const [profileSavedMsg, setProfileSavedMsg] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -213,11 +218,15 @@ export default function App() {
 
   const initSession = useCallback(async () => {
     setAuthReady(false);
+    setAuthError(null);
     try {
-      const user = await ensureInstantSession();
+      const user = await getCurrentSession();
       setMyProfile(user);
-      setProfileNameDraft(user.displayName);
-      setProfileAboutDraft(user.about);
+      if (user) {
+        setProfileNameDraft(user.displayName);
+        setProfileAboutDraft(user.about);
+        setProfilePhotoDraft(user.photoURL);
+      }
     } catch {
       setMyProfile(null);
     } finally {
@@ -225,10 +234,23 @@ export default function App() {
     }
   }, []);
 
-  // 1. Open or restore Chatly session automatically without sign-in
+  // 1. Restore existing Chatly profile or show Name & Profile creation screen
   useEffect(() => {
     void initSession();
   }, [initSession]);
+
+  const handleCreateProfile = async (input: {
+    displayName: string;
+    about: string;
+    photoURL: string;
+  }) => {
+    setAuthError(null);
+    const created = await createProfileAccount(input);
+    setMyProfile(created);
+    setProfileNameDraft(created.displayName);
+    setProfileAboutDraft(created.about);
+    setProfilePhotoDraft(created.photoURL);
+  };
 
   // 2. Load workspace data & subscribe to real-time SSE stream
   useEffect(() => {
@@ -652,9 +674,16 @@ export default function App() {
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!myProfile || !profileNameDraft.trim()) return;
+    const trimmedPhoto = profilePhotoDraft.trim();
+    if (trimmedPhoto && !isSafeImageUrl(trimmedPhoto)) {
+      setProfileErrorMsg('Profile photo URL must start with http:// or https://.');
+      return;
+    }
+    setProfileErrorMsg(null);
     const updated = await updateUserProfile(myProfile, {
       displayName: profileNameDraft.trim(),
       about: profileAboutDraft.trim(),
+      photoURL: trimmedPhoto,
     });
     setMyProfile(updated);
     setProfileSavedMsg(true);
@@ -681,23 +710,7 @@ export default function App() {
   }
 
   if (!myProfile) {
-    return (
-      <div className="h-screen bg-[#F0F2F5] dark:bg-[#111B21] flex flex-col items-center justify-center gap-4 px-4 text-center">
-        <div className="w-12 h-12 rounded-2xl bg-[#00A884] text-white flex items-center justify-center shadow-sm">
-          <MessageSquare className="w-6 h-6" />
-        </div>
-        <p className="text-sm font-medium text-[#111B21] dark:text-[#E9EDEF]">
-          Unable to open Chatly right now.
-        </p>
-        <button
-          type="button"
-          onClick={() => void initSession()}
-          className="min-h-[42px] px-5 py-2 rounded-xl bg-[#00A884] hover:bg-[#008F72] text-white text-sm font-semibold cursor-pointer"
-        >
-          Retry
-        </button>
-      </div>
-    );
+    return <AuthScreen onCreateProfile={handleCreateProfile} authError={authError} />;
   }
 
   const unreadTotal = chats.filter(isUnreadChat).length;
@@ -1231,6 +1244,26 @@ export default function App() {
                   maxLength={140}
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F0F2F5] dark:bg-[#202C33] text-sm text-[#111B21] dark:text-[#E9EDEF] outline-none border border-transparent focus:border-[#00A884]"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#54656F] dark:text-[#8696A0] mb-1">
+                  Profile Photo URL (optional)
+                </label>
+                <input
+                  type="url"
+                  value={profilePhotoDraft}
+                  onChange={(e) => {
+                    setProfilePhotoDraft(e.target.value);
+                    setProfileErrorMsg(null);
+                  }}
+                  placeholder="https://example.com/avatar.jpg"
+                  maxLength={500}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F0F2F5] dark:bg-[#202C33] text-sm text-[#111B21] dark:text-[#E9EDEF] outline-none border border-transparent focus:border-[#00A884]"
+                />
+                {profileErrorMsg && (
+                  <p className="mt-1 text-xs text-red-600 dark:text-red-400">{profileErrorMsg}</p>
+                )}
               </div>
 
               <button

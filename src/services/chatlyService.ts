@@ -76,14 +76,14 @@ export async function getCurrentSession(): Promise<UserProfile | null> {
   return data.user;
 }
 
-export async function ensureInstantSession(): Promise<UserProfile> {
-  const existing = await getCurrentSession();
-  if (existing) {
-    return existing;
-  }
+export async function createProfileAccount(input: {
+  displayName: string;
+  about?: string;
+  photoURL?: string;
+}): Promise<UserProfile> {
   const data = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/instant', {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify(input),
   });
   inMemoryToken = data.token;
   return data.user;
@@ -199,7 +199,7 @@ export function subscribeToChatlyEvents(
 
 export async function updateUserProfile(
   _profile: UserProfile,
-  updates: { displayName: string; about: string }
+  updates: { displayName: string; about: string; photoURL?: string }
 ): Promise<UserProfile> {
   const data = await apiRequest<{ user: UserProfile }>('/api/profile', {
     method: 'PATCH',

@@ -40,6 +40,7 @@ interface StoredUser {
   contactCode: string;
   passwordSalt: string;
   passwordHash: string;
+  profileCompleted?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -497,6 +498,11 @@ async function startServer() {
       return;
     }
     const user = db.users[uid];
+    const isProfileComplete = user.profileCompleted === true || Boolean(user.email);
+    if (!isProfileComplete) {
+      res.status(200).json({ user: null });
+      return;
+    }
     ensureSelfChat(user);
     scheduleSave();
     const freshToken = signSessionToken(uid);
@@ -508,10 +514,40 @@ async function startServer() {
       res.status(403).json({ error: 'Cross-site request blocked.' });
       return;
     }
+
+    const displayName = clampStr(req.body?.displayName, LIMITS.NAME_MAX);
+    if (!displayName) {
+      res.status(400).json({ error: 'Please enter your name.' });
+      return;
+    }
+    const about =
+      clampStr(req.body?.about, LIMITS.ABOUT_MAX) ||
+      'Hey there! Add me on Chatly with my Contact Code.';
+    const photoURL = clampStr(req.body?.photoURL, LIMITS.IMAGE_URL_MAX);
+    if (photoURL && !isSafeHttpUrl(photoURL)) {
+      res.status(400).json({ error: 'Profile photo URL must start with http:// or https://.' });
+      return;
+    }
+
+    const now = Date.now();
     const { uid: existingUid } = extractRequestAuth(req);
     if (existingUid && db.users[existingUid]) {
       const existingUser = db.users[existingUid];
+      existingUser.displayName = displayName;
+      existingUser.about = about;
+      existingUser.photoURL = photoURL;
+      existingUser.profileCompleted = true;
+      existingUser.updatedAt = now;
       ensureSelfChat(existingUser);
+      const selfChatId = `${existingUser.uid}_${existingUser.uid}`;
+      if (db.chats[selfChatId]) {
+        db.chats[selfChatId].title = clampStr(`${displayName} (You)`, LIMITS.TITLE_MAX, 'Saved Notes');
+        db.chats[selfChatId].photoURL = photoURL;
+      }
+      if (db.chatMembers[selfChatId]?.[existingUser.uid]) {
+        db.chatMembers[selfChatId][existingUser.uid].displayName = displayName;
+        db.chatMembers[selfChatId][existingUser.uid].photoURL = photoURL;
+      }
       scheduleSave();
       const freshToken = signSessionToken(existingUid);
       setSessionCookie(res, freshToken);
@@ -521,18 +557,17 @@ async function startServer() {
 
     const uid = generateId('usr');
     const contactCode = generateUniqueContactCode();
-    const displayName = clampStr(req.body?.displayName, LIMITS.NAME_MAX, 'Chatly User') || 'Chatly User';
-    const now = Date.now();
 
     const newUser: StoredUser = {
       uid,
       displayName,
       email: '',
-      photoURL: '',
-      about: 'Hey there! Add me on Chatly with my Contact Code.',
+      photoURL,
+      about,
       contactCode,
       passwordSalt: '',
       passwordHash: '',
+      profileCompleted: true,
       createdAt: now,
       updatedAt: now,
     };
@@ -668,9 +703,29 @@ async function startServer() {
     const user = req.user!;
     const displayName = clampStr(req.body?.displayName, LIMITS.NAME_MAX, user.displayName);
     const about = clampStr(req.body?.about, LIMITS.ABOUT_MAX, '');
+    if (typeof req.body?.photoURL === 'string') {
+      const photoURL = clampStr(req.body.photoURL, LIMITS.IMAGE_URL_MAX);
+      if (photoURL && !isSafeHttpUrl(photoURL)) {
+        res.status(400).json({ error: 'Profile photo URL must start with http:// or https://.' });
+        return;
+      }
+      user.photoURL = photoURL;
+    }
     user.displayName = displayName || user.displayName;
     user.about = about;
+    user.profileCompleted = true;
     user.updatedAt = Date.now();
+
+    const selfChatId = `${user.uid}_${user.uid}`;
+    if (db.chats[selfChatId]) {
+      db.chats[selfChatId].title = clampStr(`${user.displayName} (You)`, LIMITS.TITLE_MAX, 'Saved Notes');
+      db.chats[selfChatId].photoURL = user.photoURL;
+    }
+    if (db.chatMembers[selfChatId]?.[user.uid]) {
+      db.chatMembers[selfChatId][user.uid].displayName = user.displayName;
+      db.chatMembers[selfChatId][user.uid].photoURL = user.photoURL;
+    }
+
     scheduleSave();
     res.json({ user: toSafeUserProfile(user) });
   });
