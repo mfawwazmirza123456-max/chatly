@@ -1,0 +1,6 @@
+{
+  "name": "Chatly",
+  "description": "Real-time WhatsApp-style messaging with instant Code Contacts, group chats, status updates, and code snippet sharing.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
